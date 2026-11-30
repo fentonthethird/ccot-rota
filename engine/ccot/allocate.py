@@ -22,6 +22,8 @@ def build_problem(store: Store, w: Dict[str, Any], time_limit: float = 60.0) -> 
     pairs: Dict[str, set] = {}
     for ini, sub in (w.get("submissions") or {}).items():
         available[ini] = {start + dt.timedelta(days=i) for i, ch in enumerate(sub["days"]) if ch == "1"} & set(open_dates)
+        # dates the administrator has since struck out (e.g. "no longer able to do the 12th")
+        available[ini] -= {dt.date.fromisoformat(b["date"]) for b in (w.get("blocked") or {}).get(ini, [])}
         pairs[ini] = {start + dt.timedelta(days=i) for i in sub.get("pairs", [])}
     # Stated maximum shifts for the window. Dates in the window already held (set by override before
     # allocation) count towards it.
@@ -46,8 +48,17 @@ def build_problem(store: Store, w: Dict[str, Any], time_limit: float = 60.0) -> 
         if h:
             prior[d] = h
     contract = {ini: sum(R.quota(R.get(store, ini), w["year"])) for ini in consultants}
+    rules = w.get("rules") or {}
+    max_per_week = {ini: int(r["max_per_week"]) for ini, r in rules.items() if ini in consultants and r.get("max_per_week")}
+    no_consecutive = {ini for ini, r in rules.items() if ini in consultants and r.get("no_consecutive")}
+    held = {}
+    for d in cal.daterange(start - dt.timedelta(days=7), dt.date.fromisoformat(w["end"]) + dt.timedelta(days=7)):
+        h = Y.holder(y, d)
+        if h:
+            held[d] = h
     return Problem(dates=open_dates, consultants=consultants, available=available, pairs=pairs, max_shifts=max_shifts,
-                   allowance=allowance, locum_ytd=locum_ytd, prior=prior, contract=contract, time_limit=time_limit)
+                   allowance=allowance, locum_ytd=locum_ytd, prior=prior, contract=contract, time_limit=time_limit,
+                   max_per_week=max_per_week, no_consecutive=no_consecutive, held=held)
 
 
 def classify(result: Result, consultants: List[str]) -> Dict[dt.date, str]:
@@ -129,8 +140,9 @@ def run(store: Store, wid: str, time_limit: float = 60.0) -> Dict[str, Any]:
     return draft
 
 
-def accept(store: Store, wid: str) -> Dict[str, Any]:
-    """Write the draft into the year file. Dates already held are left alone."""
+def accept(store: Store, wid: str, provisional: bool = False) -> Dict[str, Any]:
+    """Write the draft into the year file. Dates already held are left alone. With provisional, the
+    window's dates stay off the consultant dashboard until `release`."""
     w = store.window(wid)
     draft = w.get("draft")
     if not draft:
@@ -149,9 +161,27 @@ def accept(store: Store, wid: str) -> Dict[str, Any]:
     y["unfilled"] = sorted(set(y.get("unfilled", [])))
     if wid not in y.setdefault("allocated_windows", []):
         y["allocated_windows"].append(wid)
-    Y.log(y, "allocate", window=wid, shifts=n, unfilled=len(draft["unfillable"]))
+    Y.log(y, "allocate", window=wid, shifts=n, unfilled=len(draft["unfillable"]), provisional=provisional)
+    if provisional:
+        prov = [p for p in y.get("provisional", []) if p["window"] != wid]
+        prov.append({"window": wid, "start": w["start"], "end": w["end"], "since": dt.datetime.now().isoformat(timespec="seconds")})
+        y["provisional"] = prov
     store.save_year(y)
     w["status"] = "allocated"
     w["accepted"] = dt.datetime.now().isoformat(timespec="seconds")
+    store.save_window(w)
+    return y
+
+
+def release(store: Store, wid: str) -> Dict[str, Any]:
+    """Make a provisional window public: its dates appear on the consultant dashboard at the next publish."""
+    w = store.window(wid)
+    y = store.year(w["year"])
+    if not any(p["window"] == wid for p in y.get("provisional", [])):
+        raise ValueError("%s is not held as a draft" % wid)
+    y["provisional"] = [p for p in y["provisional"] if p["window"] != wid]
+    Y.log(y, "release", window=wid)
+    store.save_year(y)
+    w["released"] = dt.datetime.now().isoformat(timespec="seconds")
     store.save_window(w)
     return y

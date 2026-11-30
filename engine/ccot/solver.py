@@ -14,7 +14,9 @@ Stages, each solved to optimality and then fixed before the next:
   7b tie-break: then to whoever has the biggest annual job plan quota
   8  deterministic tie-break so the same inputs always give the same draft
 Hard constraints: only dates a consultant marked available; one consultant per date; never more
-shifts in the window than the consultant's own stated maximum, when they gave one.
+shifts in the window than the consultant's own stated maximum, when they gave one; and any personal
+rules the administrator set for the window (most shifts in a Monday to Sunday week, no shifts on
+consecutive days).
 """
 from __future__ import annotations
 
@@ -38,6 +40,9 @@ class Problem:
     prior: Dict[dt.date, str] = field(default_factory=dict)  # holders of dates just before the window
     contract: Dict[str, int] = field(default_factory=dict)  # annual job plan quota, weekday + weekend
     max_shifts: Dict[str, int] = field(default_factory=dict)  # most new shifts each consultant will take; absent = no limit
+    max_per_week: Dict[str, int] = field(default_factory=dict)  # most shifts in a Monday-Sunday week (hard)
+    no_consecutive: Set[str] = field(default_factory=set)      # never shifts on consecutive days (hard)
+    held: Dict[dt.date, str] = field(default_factory=dict)     # dates in or around the window already held
     max_run: int = 4
     time_limit: float = 60.0
     seed: int = 0
@@ -81,6 +86,31 @@ def solve(p: Problem) -> Result:
         terms = [x[c, d] for d in p.dates if (c, d) in x]
         if terms and cap is not None and cap < len(terms):
             m.Add(sum(terms) <= max(0, int(cap)))
+
+    # personal rules set by the administrator. Shifts already held (inside the window, or just
+    # either side of it) count towards them.
+    near = set(p.dates)
+    for d in p.dates:
+        for k in range(-7, 8):
+            near.add(d + dt.timedelta(days=k))
+    def cell(c, d):
+        if (c, d) in x:
+            return x[c, d]
+        return 1 if p.held.get(d) == c or (d not in p.dates and p.prior.get(d) == c) else 0
+    for c in p.no_consecutive:
+        for d in sorted(near):
+            a, b = cell(c, d), cell(c, d + dt.timedelta(days=1))
+            if isinstance(a, int) and isinstance(b, int):
+                continue
+            m.Add(a + b <= 1)
+    for c, cap in p.max_per_week.items():
+        wk: Dict[Tuple[int, int], list] = {}
+        for d in sorted(near):
+            wk.setdefault(d.isocalendar()[:2], []).append(d)
+        for ds in wk.values():
+            terms = [cell(c, d) for d in ds]
+            if any(not isinstance(t, int) for t in terms):
+                m.Add(sum(terms) <= int(cap))
 
     # job plan shifts delivered, per consultant and day type, capped by the window allowance
     n: Dict[Tuple[str, str], object] = {}

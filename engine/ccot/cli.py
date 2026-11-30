@@ -159,14 +159,69 @@ def cmd_window(a, st: Store):
         print("JP limit this quarter: %s (Apr-Jun and Jul-Sep 50%%, Oct-Dec 80%% of the annual job plan, rounded down; Jan-Mar no limit)." % (
             "none, everyone can finish what they owe" if pct is None else "%d%% of the annual job plan" % pct))
         print("Shifts beyond it are locum. Change one person's with `ccot window allowance ID INI --total N`.")
+        for ini, r in sorted((w.get("rules") or {}).items()):
+            print("rule  %s: %s%s" % (ini, _rules_text(r), (" (%s)" % r["reason"]) if r.get("reason") else ""))
+        for ini, b in sorted((w.get("blocked") or {}).items()):
+            for x in b:
+                print("struck out  %s: %s%s" % (ini, dt.date.fromisoformat(x["date"]).strftime("%a %d %b"), (" (%s)" % x["reason"]) if x.get("reason") else ""))
     elif a.action == "allowance":
         W.set_allowance(st, a.id, a.initials, a.weekday, a.weekend, a.total)
         print("allowance override saved for %s in %s" % (a.initials.upper(), a.id))
+    elif a.action == "rule":
+        w = st.window(a.id)
+        ini = a.initials.upper()
+        R.get(st, ini)
+        if not w.get("rules"):
+            w["rules"] = {}
+        r = w["rules"].setdefault(ini, {})
+        if a.max_per_week is not None:
+            if a.max_per_week > 0:
+                r["max_per_week"] = a.max_per_week
+            else:
+                r.pop("max_per_week", None)
+        if a.no_consecutive:
+            if a.no_consecutive == "on":
+                r["no_consecutive"] = True
+            else:
+                r.pop("no_consecutive", None)
+        if a.reason:
+            r["reason"] = a.reason
+        if not any(k in r for k in ("max_per_week", "no_consecutive")):
+            w["rules"].pop(ini, None)
+        st.save_window(w)
+        print("rules for %s in %s: %s" % (ini, a.id, _rules_text(w["rules"].get(ini)) or "none"))
+    elif a.action == "unavailable":
+        w = st.window(a.id)
+        ini = a.initials.upper()
+        R.get(st, ini)
+        if not a.date:
+            raise ValueError("give --date")
+        b = w.setdefault("blocked", {}).setdefault(ini, [])
+        b[:] = [x for x in b if x["date"] != a.date.isoformat()]
+        if not a.undo:
+            b.append({"date": a.date.isoformat(), "reason": a.reason or ""})
+            b.sort(key=lambda x: x["date"])
+        if not b:
+            w["blocked"].pop(ini, None)
+        st.save_window(w)
+        print("%s %s for %s in %s. Struck out now: %s" % (a.date.strftime("%a %d %b"), "put back" if a.undo else "struck out", ini, a.id,
+              ", ".join(dt.date.fromisoformat(x["date"]).strftime("%a %d %b") for x in b) or "none"))
     elif a.action == "deadline":
         w = st.window(a.id)
         w["deadline"] = a.deadline.isoformat()
         st.save_window(w)
         print("deadline set")
+
+
+def _rules_text(r) -> str:
+    if not r:
+        return ""
+    out = []
+    if r.get("max_per_week"):
+        out.append("at most %d a week" % r["max_per_week"])
+    if r.get("no_consecutive"):
+        out.append("no consecutive days")
+    return ", ".join(out)
 
 
 def cmd_links(a, st: Store):
@@ -298,9 +353,19 @@ def _print_review(wid: str, d: Dict[str, Any], st: Store):
 
 
 def cmd_accept(a, st: Store):
-    y = allocate.accept(st, a.id)
+    y = allocate.accept(st, a.id, provisional=a.draft)
     print("draft for %s written into %s. %d shifts now recorded for the year, %d unfilled dates." % (a.id, y["year"], len(y["shifts"]), len(y["unfilled"])))
-    print("next: `ccot publish` when you are ready for consultants to see it")
+    if a.draft:
+        w = st.window(a.id)
+        print("held as a DRAFT: %s to %s shows on the admin dashboard only. Change it with swap / override / kind as usual." % (w["start"], w["end"]))
+        print("next: `ccot publish` (consultants still won't see it), then `ccot release %s` when you're happy, and publish again" % a.id)
+    else:
+        print("next: `ccot publish` when you are ready for consultants to see it")
+
+
+def cmd_release(a, st: Store):
+    y = allocate.release(st, a.id)
+    print("%s released: consultants will see it after the next `ccot publish`." % a.id)
 
 
 def cmd_override(a, st: Store):
@@ -460,7 +525,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(fn=cmd_settings)
 
     s = sub.add_parser("window", help="booking windows")
-    s.add_argument("action", choices=["create", "list", "show", "allowance", "deadline"])
+    s.add_argument("action", choices=["create", "list", "show", "allowance", "deadline", "rule", "unavailable"])
     s.add_argument("id", nargs="?")
     s.add_argument("initials", nargs="?")
     s.add_argument("--start", type=_date)
@@ -469,6 +534,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--weekday", type=int)
     s.add_argument("--weekend", type=int)
     s.add_argument("--total", type=int, help="allowance: most job plan shifts in total for this window")
+    s.add_argument("--max-per-week", type=int, help="rule: most shifts in any Monday to Sunday week (0 clears it)")
+    s.add_argument("--no-consecutive", choices=["on", "off"], help="rule: never shifts on consecutive days")
+    s.add_argument("--date", type=_date, help="unavailable: the date to strike out of their offer")
+    s.add_argument("--undo", action="store_true", help="unavailable: put the date back")
+    s.add_argument("--reason", help="rule / unavailable: why (kept with the window)")
     s.set_defaults(fn=cmd_window)
 
     s = sub.add_parser("links", help="print the personalised links for a window")
@@ -504,7 +574,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("accept", help="commit the draft into the year")
     s.add_argument("id")
+    s.add_argument("--draft", action="store_true", help="hold it as a draft: admin dashboard only until `ccot release`")
     s.set_defaults(fn=cmd_accept)
+
+    s = sub.add_parser("release", help="make a draft window visible on the consultant dashboard")
+    s.add_argument("id")
+    s.set_defaults(fn=cmd_release)
 
     s = sub.add_parser("override", help="set or clear who holds a date (logged)")
     s.add_argument("date", type=_date)

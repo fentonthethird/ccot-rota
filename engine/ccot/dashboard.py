@@ -75,8 +75,30 @@ def year_metrics(store: Store, label: str) -> Dict[str, Any]:
     }
 
 
-def build_payload(store: Store, label: str) -> Dict[str, Any]:
-    y = store.year(label)
+def provisional_dates(y: Dict[str, Any]) -> set:
+    out = set()
+    for p in y.get("provisional", []):
+        for d in cal.daterange(dt.date.fromisoformat(p["start"]), dt.date.fromisoformat(p["end"])):
+            out.add(d.isoformat())
+    return out
+
+
+def public_year(y: Dict[str, Any]) -> Dict[str, Any]:
+    """The year as consultants may see it: dates in a draft window are left out entirely."""
+    hide = provisional_dates(y)
+    if not hide:
+        return y
+    out = dict(y)
+    out["shifts"] = {k: v for k, v in y.get("shifts", {}).items() if k not in hide}
+    out["unfilled"] = [k for k in y.get("unfilled", []) if k not in hide]
+    out["log"] = [e for e in y.get("log", []) if e.get("date") not in hide]
+    out["jp_credits"] = [c for c in y.get("jp_credits", []) if c.get("date") not in hide]
+    out["notes"] = {k: v for k, v in (y.get("notes") or {}).items() if k not in hide}
+    return out
+
+
+def build_payload(store: Store, label: str, y: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    y = y if y is not None else store.year(label)
     counts = Y.counts(y)
     consultants = []
     for c in R.consultants(store):
@@ -116,7 +138,8 @@ def build_payload(store: Store, label: str) -> Dict[str, Any]:
 def build_consultant_payload(store: Store, label: str) -> Dict[str, Any]:
     """What every consultant sees: the rota (with job plan / extra colouring), job plan progress,
     week notes and the change log. No locum totals, money, budget or availability requests."""
-    full = build_payload(store, label)
+    y = public_year(store.year(label))
+    full = build_payload(store, label, y)
     consultants = [{"initials": c["initials"], "name": c["name"], "active": c["active"], "quota": c["quota"],
                     "jp": c["jp"], "complete": c["complete"], "shifts": c["shifts"]} for c in full["consultants"]]
     return {
@@ -124,7 +147,7 @@ def build_consultant_payload(store: Store, label: str) -> Dict[str, Any]:
         "admin": {"name": full["admin"].get("name")},
         "consultants": consultants, "rota": full["rota"], "unfilled": full["unfilled"], "notes": full["notes"],
         "bank_holidays": full["bank_holidays"], "changes": full["changes"],
-        "decided_through": full["summary"]["current"]["decided_through"],
+        "decided_through": max(list(y.get("shifts", {})) + list(y.get("unfilled", [])), default=None),
     }
 
 
@@ -151,6 +174,7 @@ def build_admin_payload(store: Store, label: str) -> Dict[str, Any]:
         requests[ini].sort(key=lambda r: (r["start"], r["received"] or ""))
     full["view"] = "admin"
     full["requests"] = requests
+    full["provisional"] = store.year(label).get("provisional", [])
     return full
 
 

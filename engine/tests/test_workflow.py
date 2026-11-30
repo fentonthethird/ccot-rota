@@ -289,3 +289,30 @@ def test_bank_holiday_can_count_as_a_job_plan_weekend_day(store):
 
     Y.reclassify(store, "2026-27", D("2027-03-29"), Y.LOCUM, "changed mind")
     assert store.year("2026-27")["shifts"]["2027-03-29"]["kind"] == Y.BH    # back to a bank holiday shift
+
+
+def test_draft_window_is_admin_only_until_released_and_blocked_dates_are_honoured(store):
+    add_people(store, {"AW": ("Alan Williams", 5, 0), "XW": ("Ximena Watson", 5, 0)})
+    w = W.create(store, "2026-27-Q4", D("2027-01-01"), D("2027-03-31"), D("2026-11-30"))
+    start, n = D(w["start"]), W.length(w)
+    importer.import_text(store, w["id"], codec.encode("AW", start, [1] * n, token=w["tokens"]["AW"]))
+    w = store.window(w["id"])
+    w["blocked"] = {"AW": [{"date": "2027-01-12", "reason": "no longer able"}]}
+    w["rules"] = {"AW": {"max_per_week": 2, "no_consecutive": True}}
+    store.save_window(w)
+    d = allocate.run(store, w["id"], time_limit=20)
+    got = sorted(k for k, v in d["assignment"].items() if v == "AW")
+    assert "2027-01-12" not in got and got
+    assert all((D(b) - D(a)).days > 1 for a, b in zip(got, got[1:]))
+    allocate.accept(store, w["id"], provisional=True)
+    Y.swap(store, "2026-27", D(got[0]), "AW", "XW", "cover")
+    cons = dashboard.build_consultant_payload(store, "2026-27")
+    assert not any("2027-01-01" <= k <= "2027-03-31" for k in cons["rota"]) and not cons["unfilled"]
+    assert not any(e.get("date", "").startswith("2027") for e in cons["changes"])
+    assert cons["decided_through"] is None
+    adm = dashboard.build_admin_payload(store, "2026-27")
+    assert adm["provisional"][0]["window"] == w["id"] and adm["rota"][got[0]]["c"] == "XW"
+    allocate.release(store, w["id"])
+    cons = dashboard.build_consultant_payload(store, "2026-27")
+    assert cons["rota"][got[0]]["c"] == "XW" and cons["decided_through"] == "2027-03-31"
+    assert not dashboard.build_admin_payload(store, "2026-27")["provisional"]

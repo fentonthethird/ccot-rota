@@ -175,3 +175,21 @@ def test_bank_holidays_are_shared_evenly_among_themselves():
     gf, em = D("2027-03-26"), D("2027-03-29")  # Good Friday, Easter Monday
     res = solve(problem([gf, em], {"A": [gf, em], "B": [gf, em]}, {"A": (0, 0), "B": (0, 0)}, ytd={"A": 0, "B": 30}))
     assert sorted(res.assignment.values()) == ["A", "B"]
+
+
+def test_no_consecutive_days_and_weekly_cap_are_hard_rules():
+    ds = days(14)
+    res = solve(problem(ds, {"A": ds, "B": ds}, {"A": (10, 2), "B": (0, 0)}, max_per_week={"A": 2}, no_consecutive={"A"}))
+    mine = sorted(d for d, h in res.assignment.items() if h == "A")
+    assert all((b - a).days > 1 for a, b in zip(mine, mine[1:]))
+    weeks = {}
+    for d in mine:
+        weeks[d.isocalendar()[:2]] = weeks.get(d.isocalendar()[:2], 0) + 1
+    assert max(weeks.values()) <= 2 and len(mine) == 4
+    assert res.unfillable == []          # B fills the rest
+
+
+def test_no_consecutive_counts_a_shift_held_the_day_before_the_window():
+    ds = days(3)
+    res = solve(problem(ds, {"A": ds}, {"A": (3, 0)}, no_consecutive={"A"}, held={MON - dt.timedelta(days=1): "A"}))
+    assert res.assignment[ds[0]] is None and [res.assignment[ds[1]], res.assignment[ds[2]]].count("A") == 1

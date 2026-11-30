@@ -86,12 +86,12 @@ def provisional_dates(y: Dict[str, Any]) -> set:
 def public_year(y: Dict[str, Any]) -> Dict[str, Any]:
     """The year as consultants may see it: dates in a draft window are left out entirely."""
     hide = provisional_dates(y)
-    if not hide:
+    if not hide and not any(e.get("draft_edit") for e in y.get("log", [])):
         return y
     out = dict(y)
     out["shifts"] = {k: v for k, v in y.get("shifts", {}).items() if k not in hide}
     out["unfilled"] = [k for k in y.get("unfilled", []) if k not in hide]
-    out["log"] = [e for e in y.get("log", []) if e.get("date") not in hide]
+    out["log"] = [e for e in y.get("log", []) if e.get("date") not in hide and not e.get("draft_edit")]
     out["jp_credits"] = [c for c in y.get("jp_credits", []) if c.get("date") not in hide]
     out["notes"] = {k: v for k, v in (y.get("notes") or {}).items() if k not in hide}
     return out

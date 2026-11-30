@@ -315,4 +315,6 @@ def test_draft_window_is_admin_only_until_released_and_blocked_dates_are_honoure
     allocate.release(store, w["id"])
     cons = dashboard.build_consultant_payload(store, "2026-27")
     assert cons["rota"][got[0]]["c"] == "XW" and cons["decided_through"] == "2027-03-31"
+    assert not any(e.get("reason") == "cover" for e in cons["changes"])      # a draft edit, not a published swap
+    assert any(e.get("reason") == "cover" for e in dashboard.build_admin_payload(store, "2026-27")["changes"])
     assert not dashboard.build_admin_payload(store, "2026-27")["provisional"]

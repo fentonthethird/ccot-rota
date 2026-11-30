@@ -180,6 +180,10 @@ def release(store: Store, wid: str) -> Dict[str, Any]:
     if not any(p["window"] == wid for p in y.get("provisional", [])):
         raise ValueError("%s is not held as a draft" % wid)
     y["provisional"] = [p for p in y["provisional"] if p["window"] != wid]
+    # edits made while it was a draft are not "changes since publication" for consultants
+    for e in y.get("log", []):
+        if e.get("date") and w["start"] <= e["date"] <= w["end"]:
+            e["draft_edit"] = True
     Y.log(y, "release", window=wid)
     store.save_year(y)
     w["released"] = dt.datetime.now().isoformat(timespec="seconds")
